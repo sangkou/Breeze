@@ -22,6 +22,7 @@ import 'package:zephyr/page/bookshelf/models/models.dart';
 import 'package:zephyr/page/bookshelf/service/comic_folder_service.dart';
 import 'package:zephyr/page/bookshelf/service/comic_link_service.dart';
 import 'package:zephyr/cubit/local_preference_cubit.dart';
+import 'package:zephyr/page/bookshelf/service/bookshelf_folder_content_preference.dart';
 import 'package:zephyr/page/bookshelf/widgets/folder_cover_picker.dart';
 import 'package:zephyr/page/bookshelf/widgets/folder_target_picker.dart';
 import 'package:zephyr/page/bookshelf/widgets/bookshelf_empty_view.dart';
@@ -68,17 +69,26 @@ class FolderShelfPage extends StatelessWidget {
     final hideFolders = context.select<GlobalSettingCubit, bool>(
       (cubit) => _hideFoldersOf(mode, cubit.state.bookshelfSetting),
     );
-    return BlocProvider(
-      create: (_) => FolderShelfBloc(mode: mode)
-        ..add(
-          FolderShelfLoadRequested(search: search, hideFolders: hideFolders),
-        ),
-      child: _FolderShelfPageContent(
-        refreshSignal: refreshSignal,
-        search: search,
-        hideFolders: hideFolders,
-        isActive: isActive,
-      ),
+    // 「隐藏文件夹及内容」是本机偏好（SharedPreferences），用
+    // ValueListenableBuilder 监听：切换后需要重载列表，不能只做视图过滤。
+    return ValueListenableBuilder<bool>(
+      valueListenable: BookshelfFolderContentPreference.notifierOf(mode),
+      builder: (context, rawUnfiledOnly, _) {
+        // 历史没有文件夹体系：忽略该偏好，避免残留过滤把历史挡成空列表。
+        final unfiledOnly = mode != ShelfPageMode.history && rawUnfiledOnly;
+        final flat = hideFolders || unfiledOnly;
+        return BlocProvider(
+          create: (_) => FolderShelfBloc(mode: mode)
+            ..add(FolderShelfLoadRequested(search: search, hideFolders: flat)),
+          child: _FolderShelfPageContent(
+            refreshSignal: refreshSignal,
+            search: search,
+            hideFolders: flat,
+            unfiledOnly: unfiledOnly,
+            isActive: isActive,
+          ),
+        );
+      },
     );
   }
 }
@@ -97,12 +107,16 @@ class _FolderShelfPageContent extends StatefulWidget {
     required this.refreshSignal,
     required this.search,
     required this.hideFolders,
+    required this.unfiledOnly,
     required this.isActive,
   });
 
   final int refreshSignal;
   final SearchStatusState search;
   final bool hideFolders;
+
+  /// 「隐藏文件夹及内容」：文件夹与其内部漫画都不展示。
+  final bool unfiledOnly;
   final bool isActive;
 
   @override
@@ -255,9 +269,12 @@ class _FolderShelfPageContentState extends State<_FolderShelfPageContent>
     super.didUpdateWidget(oldWidget);
     // 隐藏文件夹是查询层行为：切换后必须重载，否则平铺列表拿不到
     // 文件夹内的漫画（单纯重过滤只能把文件夹卡片藏起来）。
+    // 「隐藏文件夹及内容」同理：查询范围从「全部」变成「仅根目录」，
+    // 即使 hideFolders 前后都是 true 也必须重载。
     if (oldWidget.search.keyword != widget.search.keyword ||
         oldWidget.refreshSignal != widget.refreshSignal ||
-        oldWidget.hideFolders != widget.hideFolders) {
+        oldWidget.hideFolders != widget.hideFolders ||
+        oldWidget.unfiledOnly != widget.unfiledOnly) {
       context.read<FolderShelfBloc>().add(
         FolderShelfLoadRequested(
           search: widget.search,
@@ -793,7 +810,12 @@ class _FolderShelfPageContentState extends State<_FolderShelfPageContent>
             }
 
             if (totalCount == 0) {
+              // 开着「隐藏文件夹及内容」时，空列表容易被误读成「收藏丢了」，
+              // 这里点明是过滤造成的；搜索态仍用通用空态。
               return BookshelfEmptyView(
+                title: widget.unfiledOnly && keyword.isEmpty
+                    ? t.bookshelf.noUnfiledComics
+                    : '',
                 onRefresh: () => context.read<FolderShelfBloc>().add(
                   const FolderShelfLoadRequested(),
                 ),
@@ -1457,7 +1479,10 @@ class _FolderShelfPageContentState extends State<_FolderShelfPageContent>
         ShelfPageMode.download => ComicFolderType.download,
         ShelfPageMode.history => ComicFolderType.history,
       };
-      if (state.hideFolders) {
+      // 「隐藏文件夹及内容」下列表项都来自根目录：只删根目录那条链接，
+      // 不能顺手把同一漫画在别的文件夹里的链接删掉。
+      final unfiledOnly = BookshelfFolderContentPreference.of(state.mode);
+      if (state.hideFolders && !unfiledOnly) {
         // 平铺列表不显示目录归属：从所有文件夹移除，否则子文件夹里的链接
         // 仍在，刷新后漫画会立刻回来。
         await ComicLinkService.removeComicFromAll(uniqueKey, folderType);
@@ -1510,7 +1535,9 @@ Future<void> _showTargetFolderDialog(
 
   // 根目录下移动/复制时禁用根目录目标（留在原地无意义）；
   // 平铺模式下选中的漫画可能来自子文件夹，移动到根目录是有效操作。
-  final flat = state.hideFolders;
+  // 「隐藏文件夹及内容」下选中的漫画本来就在根目录，按当前路径处理。
+  final unfiledOnly = BookshelfFolderContentPreference.of(mode);
+  final flat = state.hideFolders && !unfiledOnly;
   final picked = await showFolderTargetPicker(
     context,
     type: type,

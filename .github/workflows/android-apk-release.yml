@@ -1,0 +1,261 @@
+name: Android APK Release
+
+# 只构建 Android APK 并发布到 Releases，不依赖上游的 git-crypt 签名密钥。
+# 手动触发：Actions -> Android APK Release -> Run workflow，填入版本号。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号 / tag（例如 v3.1.3-android）"
+        required: true
+        default: "v3.1.3-android"
+      release_name:
+        description: "Release 标题（留空则使用 tag）"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "apk-build-*"
+      - "v*-android*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+  RELEASE_NAME: ${{ github.event.inputs.release_name }}
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          android: true
+          dotnet: true
+          haskell: false
+          large-packages: false
+          docker-images: true
+          preinstalled-runtimes: true
+          swap-storage: false
+
+      - name: 重建 Android SDK 目录
+        run: |
+          sudo mkdir -p /usr/local/lib/android/sdk
+          sudo chown -R $USER:$USER /usr/local/lib/android
+
+      - name: 安装编译依赖 (LLVM/Clang，供 Rust bindgen 使用)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-dev libclang-dev clang
+
+      - name: 设置 Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: 设置 Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: 安装 Android SDK Platform 37
+        run: yes | sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: 设置 Dart SDK
+        uses: dart-lang/setup-dart@v1
+
+      - name: 设置 Flutter (FVM)
+        run: |
+          dart pub global activate fvm
+          echo "$HOME/.pub-cache/bin" >> $GITHUB_PATH
+          export PATH="$PATH:$HOME/.pub-cache/bin"
+          fvm install && fvm use --force
+          echo "$GITHUB_WORKSPACE/.fvm/flutter_sdk/bin" >> $GITHUB_PATH
+
+      - name: 安装 Rust (Android 目标)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+
+      - name: 缓存 Rust 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust
+
+      - name: 读取 NDK 版本配置
+        id: ndk-config
+        run: |
+          NDK_VER=$(grep "ndkVersion" android/app/build.gradle.kts | awk -F'"' '{print $2}')
+          echo "ndk_version=$NDK_VER" >> $GITHUB_OUTPUT
+
+      - name: 缓存 Android NDK
+        uses: actions/cache@v5
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ steps.ndk-config.outputs.ndk_version }}
+          key: ${{ runner.os }}-android-ndk-${{ steps.ndk-config.outputs.ndk_version }}
+
+      - name: 安装 Android NDK
+        run: yes | sdkmanager "ndk;${{ steps.ndk-config.outputs.ndk_version }}"
+
+      - name: 安装 Android CMake
+        run: yes | sdkmanager "cmake;3.22.1"
+
+      - name: 设置 NDK 环境变量
+        run: |
+          NDK_VER=${{ steps.ndk-config.outputs.ndk_version }}
+          ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+          NDK_PATH="$ANDROID_HOME/ndk/$NDK_VER"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$NDK_PATH" >> $GITHUB_ENV
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+
+      - name: 接受 Android Licenses
+        run: yes | fvm flutter doctor --android-licenses || true
+
+      - name: 拉取 Flutter 依赖
+        run: fvm flutter pub get
+
+      - name: 缓存 Android waifu2x CLI 依赖
+        uses: actions/cache@v5
+        with:
+          path: third_party/android_ncnn_deps
+          key: ${{ runner.os }}-android-waifu2x-deps-${{ hashFiles('script/android/prepare_android_waifu2x_deps.py', 'script/android/build_ncnn_static_android.py', 'script/android/build_waifu2x_cli_android.py', 'android/app/src/main/cpp/waifu2x_cli/CMakeLists.txt') }}
+
+      - name: 缓存 ncnn 源码
+        uses: actions/cache@v5
+        with:
+          path: third_party/ncnn-src
+          key: ${{ runner.os }}-android-ncnn-src-${{ hashFiles('script/android/build_ncnn_static_android.py') }}
+
+      - name: 缓存 RealSR-NCNN-Android 源码
+        uses: actions/cache@v5
+        with:
+          path: third_party/RealSR-NCNN-Android
+          key: ${{ runner.os }}-android-realsr-src-${{ hashFiles('script/android/build_waifu2x_cli_android.py') }}
+
+      - name: 准备 Android waifu2x CLI 依赖
+        run: python3 script/android/prepare_android_waifu2x_deps.py
+
+      - name: 编译 Android 静态 ncnn
+        run: python3 script/android/build_ncnn_static_android.py
+
+      - name: 编译 Android waifu2x CLI
+        run: python3 script/android/build_waifu2x_cli_android.py
+
+      # 上游仓库用 git-crypt 保存官方签名密钥，Fork 拿不到。
+      # 这里优先用仓库 Secret 里的自建签名；没有就现场生成一个，
+      # 保证这次产出的 APK 一定能安装（未被签名的 release APK 无法安装）。
+      - name: 配置签名
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          ALIAS="${KEY_ALIAS:-breeze}"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "使用仓库 Secret 中的签名密钥"
+            echo "$KEYSTORE_BASE64" | base64 -d > android/custom-release.keystore
+            SP="${STORE_PASSWORD:-breeze}"
+            KP="${KEY_PASSWORD:-$SP}"
+            echo "ephemeral=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置签名 Secret，本次构建生成临时签名密钥；与历史版本签名不同，升级安装需先卸载旧版"
+            SP="$(openssl rand -hex 16)"
+            KP="$SP"
+            keytool -genkeypair -v \
+              -keystore android/custom-release.keystore \
+              -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass "$SP" -keypass "$KP" \
+              -dname "CN=Breeze Custom Build, OU=Android, O=Breeze, L=NA, ST=NA, C=CN"
+            echo "ephemeral=true" >> "$GITHUB_OUTPUT"
+          fi
+          cat > android/key.properties <<EOF
+          storePassword=$SP
+          keyPassword=$KP
+          keyAlias=$ALIAS
+          storeFile=../custom-release.keystore
+          EOF
+          echo "签名配置完成：alias=$ALIAS"
+
+      - name: 导出临时签名密钥（便于后续复用同一签名）
+        if: steps.signing.outputs.ephemeral == 'true'
+        run: base64 -w0 android/custom-release.keystore > custom-signing-key.b64
+
+      - name: 运行 Android 构建脚本
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: fvm dart ./script/build/build_apk.dart
+
+      - name: 整理产物
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in build/app/outputs/flutter-apk/*.apk build/app/outputs/apk/skia/*.apk; do
+            name="$(basename "$f")"
+            abi="$(echo "$name" | sed -n 's/^app-\(.*\)-release\.apk$/\1/p')"
+            if [ -z "$abi" ]; then abi="universal"; fi
+            cp "$f" "release-assets/Breeze-android-${VERSION}-${abi}.apk"
+          done
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "未找到 APK 产物"
+            exit 1
+          fi
+          ls -lh release-assets
+
+      - name: 上传签名密钥（仅临时签名时）
+        if: steps.signing.outputs.ephemeral == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: custom-signing-key
+          path: custom-signing-key.b64
+
+      - name: 上传 APK 产物
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-apks
+          path: release-assets/*.apk
+
+      - name: 创建 / 更新 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.RELEASE_NAME || format('Breeze Android {0}', env.VERSION) }}
+          prerelease: false
+          body: |
+            ## 📱 Android 本次更新
+
+            ### 1. 移动到目标文件夹弹窗：新增文件夹搜索
+            - 弹窗顶部新增常驻搜索框，滚动列表时不会跟着滚走，可随时输入关键字筛选文件夹。
+            - 搜索覆盖所有层级：文件夹名称命中优先，路径命中同样会列出，每行下方显示完整路径，同名文件夹一眼可分。
+            - 搜索无结果时显示「没有匹配的文件夹」；搜索态下「根目录 / 新建文件夹」暂时收起，避免干扰。
+
+            ### 2. 选择目标文件夹弹窗：显示文件夹封面
+            - 文件夹列表每行左侧显示该文件夹的封面缩略图，取图规则与书架卡片一致：
+              手动设置的文件夹封面优先 → 否则取文件夹内最新加入的漫画封面 → 都没有时显示默认文件夹图标。
+            - 「根目录」行做了同宽占位，整列左右对齐，不再参差。
+            - 新建子文件夹后会自动刷新封面（新文件夹无漫画时显示默认图标）。
+
+            ### 3. 筛选弹窗：新增「隐藏文件夹及内容」
+            - 修复「不显示文件夹」只藏起文件夹、里面漫画却全跑出来的问题。
+            - 新增 「隐藏文件夹及内容」开关：文件夹和其中的漫画都不显示，只保留未归类（直接放在根目录）的漫画。
+            - 收藏页与下载页各自独立记忆该开关，重启后仍然生效；两个开关做了联动，不会出现自相矛盾的组合。
+            - 开启后空列表会提示「没有未归类的漫画」，筛选图标右上角的圆点也会随之亮起。
+
+            > ⚠️ 本 APK 为自签名构建，与官方版本签名不同。如果手机上装的是官方版，需要先卸载再安装本版本。
+            > 若后续用同一次构建产出的签名密钥（见 Actions 产物 `custom-signing-key`）配置 Secret，即可直接覆盖升级。
+          files: release-assets/*.apk

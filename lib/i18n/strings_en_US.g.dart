@@ -612,10 +612,16 @@ class _Translations$bookshelf$en_US extends Translations$bookshelf$zh_CN {
 	@override String get filter => 'Filter';
 	@override String get display => 'Display';
 	@override String get hideFolders => 'Hide folders';
+	@override String get hideFoldersHint => 'Only the folders are hidden; their comics are shown inline';
+	@override String get hideFolderContents => 'Hide folders and contents';
+	@override String get hideFolderContentsHint => 'Folders and their comics are both hidden, leaving unfiled comics only';
+	@override String get noUnfiledComics => 'No unfiled comics';
 	@override String get gridColumns => 'Grid columns';
 	@override String get gridColumnsAuto => 'Auto';
 	@override String gridColumnsCount({required Object count}) => '${count} columns';
 	@override String get searchList => 'Search list';
+	@override String get searchFolder => 'Search folders';
+	@override String get searchFolderNoMatch => 'No matching folders';
 	@override String get newFolder => 'New folder';
 	@override String get changeFolderCover => 'Change cover';
 	@override String get folderCoverAuto => 'Auto (newest comic)';
@@ -2493,10 +2499,16 @@ extension on TranslationsEnUs {
 			'bookshelf.filter' => 'Filter',
 			'bookshelf.display' => 'Display',
 			'bookshelf.hideFolders' => 'Hide folders',
+			'bookshelf.hideFoldersHint' => 'Only the folders are hidden; their comics are shown inline',
+			'bookshelf.hideFolderContents' => 'Hide folders and contents',
+			'bookshelf.hideFolderContentsHint' => 'Folders and their comics are both hidden, leaving unfiled comics only',
+			'bookshelf.noUnfiledComics' => 'No unfiled comics',
 			'bookshelf.gridColumns' => 'Grid columns',
 			'bookshelf.gridColumnsAuto' => 'Auto',
 			'bookshelf.gridColumnsCount' => ({required Object count}) => '${count} columns',
 			'bookshelf.searchList' => 'Search list',
+			'bookshelf.searchFolder' => 'Search folders',
+			'bookshelf.searchFolderNoMatch' => 'No matching folders',
 			'bookshelf.newFolder' => 'New folder',
 			'bookshelf.changeFolderCover' => 'Change cover',
 			'bookshelf.folderCoverAuto' => 'Auto (newest comic)',

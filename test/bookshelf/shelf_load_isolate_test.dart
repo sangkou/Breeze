@@ -12,6 +12,7 @@ Future<ShelfLoadResult> _load(
   int limit = 2000,
   List<String> sources = const <String>[],
   bool hideFolders = false,
+  bool unfiledOnly = false,
 }) {
   return loadShelfInIsolate(
     database,
@@ -22,6 +23,7 @@ Future<ShelfLoadResult> _load(
       sort: 'dd',
       sources: sources,
       hideFolders: hideFolders,
+      unfiledOnly: unfiledOnly,
       offset: offset,
       limit: limit,
     ),
@@ -299,6 +301,31 @@ void main() {
       expect(++pages, lessThan(10));
     }
     expect(seen, hasLength(6));
+  });
+
+  test('隐藏文件夹及内容时只保留未归类漫画', () async {
+    await _putFolder(syncId: 'sync-a', name: 'A');
+    await _putFolder(syncId: 'sync-b', name: 'B', parentSyncId: 'sync-a');
+    await _addComicsToFolder('unfiled:root', 2, null);
+    await _addComicsToFolder('unfiled:a', 3, 'sync-a');
+    await _addComicsToFolder('unfiled:b', 1, 'sync-b');
+
+    // 仅隐藏文件夹：文件夹不列，6 本全部平铺。
+    final flat = await _load('favorite', hideFolders: true);
+    expect(flat.folders, isEmpty);
+    expect(flat.comics, hasLength(6));
+
+    // 隐藏文件夹及内容：文件夹里的 4 本也不出现，只剩根目录的 2 本。
+    final unfiled = await _load(
+      'favorite',
+      hideFolders: true,
+      unfiledOnly: true,
+    );
+    expect(unfiled.folders, isEmpty);
+    expect(unfiled.folderComicCounts, isEmpty);
+    expect(unfiled.folderCovers, isEmpty);
+    expect(unfiled.comics, hasLength(2));
+    expect(unfiled.hasMore, isFalse);
   });
 
   test('文件夹漫画数跟随来源筛选并跳过已软删漫画', () async {

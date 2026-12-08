@@ -11,12 +11,19 @@ class BookshelfFilterResult {
     required this.sort,
     required Set<String> sources,
     required this.hideFolders,
+    required this.hideFolderContents,
     this.gridColumns = 0,
   }) : sources = Set<String>.from(sources);
 
   final String sort;
   final Set<String> sources;
+
+  /// 不显示文件夹：文件夹卡片隐藏，其内部漫画平铺混排。
   final bool hideFolders;
+
+  /// 隐藏文件夹及内容：文件夹与其内部漫画都不展示，只剩未归类漫画。
+  /// 为 true 时 [hideFolders] 必然也为 true。
+  final bool hideFolderContents;
 
   /// 手机书架每行封面数；0 表示自适应。平板与桌面始终为 0。
   final int gridColumns;
@@ -47,6 +54,7 @@ Future<BookshelfFilterResult?> showBookshelfFilterSheet(
   required List<String> availableSources,
   required List<BookshelfFilterSourceOption> sourceOptions,
   required bool initialHideFolders,
+  bool initialHideFolderContents = false,
   int initialGridColumns = 0,
 }) {
   // availableSources 为空表示调用方不做限制，退回可勾选列表，
@@ -66,7 +74,8 @@ Future<BookshelfFilterResult?> showBookshelfFilterSheet(
       sort: initialSort,
       // 与有效源取交集：外部传入的已禁用/已卸载 ID 不能参与计数与返回值。
       sources: initialSources.where(availableSourceSet.contains).toSet(),
-      hideFolders: initialHideFolders,
+      hideFolders: initialHideFolders || initialHideFolderContents,
+      hideFolderContents: initialHideFolderContents,
       availableSources: availableSourceSet,
       // 历史没有文件夹体系，也没有按观看时间排序。
       supportsFolders: mode != ShelfPageMode.history,
@@ -121,6 +130,7 @@ class _FilterDraft {
     required this.sort,
     required Set<String> sources,
     required this.hideFolders,
+    required this.hideFolderContents,
     required this.availableSources,
     required this.supportsFolders,
     required this.gridColumns,
@@ -132,6 +142,9 @@ class _FilterDraft {
   final String sort;
   final Set<String> sources;
   final bool hideFolders;
+
+  /// 「隐藏文件夹及内容」：文件夹与其内部漫画都不展示。
+  final bool hideFolderContents;
   final Set<String> availableSources;
   final bool supportsFolders;
 
@@ -148,7 +161,7 @@ class _FilterDraft {
 
   bool get isDirtyFromDefault =>
       sort != defaultSort ||
-      (supportsFolders && hideFolders) ||
+      (supportsFolders && (hideFolders || hideFolderContents)) ||
       (supportsGridColumns && gridColumns != 0) ||
       (availableSources.isNotEmpty &&
           !_hasSameSources(sources, availableSources));
@@ -157,12 +170,22 @@ class _FilterDraft {
     String? sort,
     Set<String>? sources,
     bool? hideFolders,
+    bool? hideFolderContents,
     int? gridColumns,
   }) {
+    // 两个开关是包含关系：「连内容一起隐藏」必然也会隐藏文件夹；
+    // 反过来恢复文件夹层级时，不能只留下「连内容隐藏」这一个状态。
+    final nextHideFolders = hideFolderContents == true
+        ? true
+        : (hideFolders ?? this.hideFolders);
+    final nextHideFolderContents = hideFolders == false
+        ? false
+        : (hideFolderContents ?? this.hideFolderContents);
     return _FilterDraft(
       sort: sort ?? this.sort,
       sources: sources ?? this.sources,
-      hideFolders: hideFolders ?? this.hideFolders,
+      hideFolders: nextHideFolders,
+      hideFolderContents: nextHideFolderContents,
       availableSources: availableSources,
       supportsFolders: supportsFolders,
       gridColumns: gridColumns ?? this.gridColumns,
@@ -173,6 +196,7 @@ class _FilterDraft {
   _FilterDraft resetToDefault() => copyWith(
     sort: defaultSort,
     hideFolders: false,
+    hideFolderContents: false,
     gridColumns: 0,
     sources: availableSources,
   );
@@ -181,6 +205,7 @@ class _FilterDraft {
     sort: sort,
     sources: sources,
     hideFolders: hideFolders,
+    hideFolderContents: hideFolderContents,
     gridColumns: supportsGridColumns ? gridColumns : 0,
   );
 
@@ -206,6 +231,13 @@ class _BookshelfFilterBody extends StatelessWidget {
   void _setHideFolders(bool value) {
     HapticFeedback.selectionClick();
     draft.value = draft.value.copyWith(hideFolders: value);
+  }
+
+  void _setHideFolderContents(bool value) {
+    HapticFeedback.selectionClick();
+    // 开「连内容一起隐藏」会自动打开「不显示文件夹」；关掉「不显示文件夹」
+    // 也会连带关掉它，两个开关不会出现互相矛盾的组合。
+    draft.value = draft.value.copyWith(hideFolderContents: value);
   }
 
   void _setGridColumns(int value) {
@@ -313,10 +345,42 @@ class _BookshelfFilterBody extends StatelessWidget {
   }
 
   Widget _buildHideFolders(BuildContext context, _FilterDraft value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildToggleRow(
+          context,
+          title: t.bookshelf.hideFolders,
+          hint: t.bookshelf.hideFoldersHint,
+          value: value.hideFolders,
+          onChanged: _setHideFolders,
+          // 已开启「连内容一起隐藏」时，这个开关必然也是开着的，
+          // 允许自由关它（会连带关掉下面那项），不置灰。
+        ),
+        const SizedBox(height: 4),
+        _buildToggleRow(
+          context,
+          title: t.bookshelf.hideFolderContents,
+          hint: t.bookshelf.hideFolderContentsHint,
+          value: value.hideFolderContents,
+          onChanged: _setHideFolderContents,
+        ),
+      ],
+    );
+  }
+
+  /// 单行「标题 + 说明 + 开关」。说明用来区分两个容易混淆的隐藏选项。
+  Widget _buildToggleRow(
+    BuildContext context, {
+    required String title,
+    required String hint,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
     final c = context.calm;
     final m = context.calmMetrics;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: c.bg,
         borderRadius: BorderRadius.circular(12),
@@ -324,23 +388,43 @@ class _BookshelfFilterBody extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              t.bookshelf.hideFolders,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textHeightBehavior: kCalmTextHeightBehavior,
-              strutStyle: calmStrut(m.bodyLarge),
-              style: TextStyle(
-                fontSize: m.bodyLarge,
-                fontWeight: FontWeight.w500,
-                color: c.text,
-                height: 1.2,
-                leadingDistribution: TextLeadingDistribution.even,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textHeightBehavior: kCalmTextHeightBehavior,
+                  strutStyle: calmStrut(m.bodyLarge),
+                  style: TextStyle(
+                    fontSize: m.bodyLarge,
+                    fontWeight: FontWeight.w500,
+                    color: c.text,
+                    height: 1.2,
+                    leadingDistribution: TextLeadingDistribution.even,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  hint,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textHeightBehavior: kCalmTextHeightBehavior,
+                  strutStyle: calmStrut(m.caption),
+                  style: TextStyle(
+                    fontSize: m.caption,
+                    color: c.text2,
+                    height: 1.25,
+                    leadingDistribution: TextLeadingDistribution.even,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 10),
-          CalmSwitch(value: value.hideFolders, onChanged: _setHideFolders),
+          CalmSwitch(value: value, onChanged: onChanged),
         ],
       ),
     );

@@ -1573,6 +1573,18 @@ class Translations$bookshelf$zh_CN {
 	/// zh-CN: '不显示文件夹'
 	String get hideFolders => '不显示文件夹';
 
+	/// zh-CN: '仅隐藏文件夹，其中的漫画会平铺显示'
+	String get hideFoldersHint => '仅隐藏文件夹，其中的漫画会平铺显示';
+
+	/// zh-CN: '隐藏文件夹及内容'
+	String get hideFolderContents => '隐藏文件夹及内容';
+
+	/// zh-CN: '文件夹和其中的漫画都不显示，只剩未归类的漫画'
+	String get hideFolderContentsHint => '文件夹和其中的漫画都不显示，只剩未归类的漫画';
+
+	/// zh-CN: '没有未归类的漫画'
+	String get noUnfiledComics => '没有未归类的漫画';
+
 	/// zh-CN: '网格列数'
 	String get gridColumns => '网格列数';
 
@@ -1584,6 +1596,12 @@ class Translations$bookshelf$zh_CN {
 
 	/// zh-CN: '搜索列表'
 	String get searchList => '搜索列表';
+
+	/// zh-CN: '搜索文件夹'
+	String get searchFolder => '搜索文件夹';
+
+	/// zh-CN: '没有匹配的文件夹'
+	String get searchFolderNoMatch => '没有匹配的文件夹';
 
 	/// zh-CN: '新建文件夹'
 	String get newFolder => '新建文件夹';
@@ -5646,10 +5664,16 @@ extension on Translations {
 			'bookshelf.filter' => '筛选',
 			'bookshelf.display' => '显示',
 			'bookshelf.hideFolders' => '不显示文件夹',
+			'bookshelf.hideFoldersHint' => '仅隐藏文件夹，其中的漫画会平铺显示',
+			'bookshelf.hideFolderContents' => '隐藏文件夹及内容',
+			'bookshelf.hideFolderContentsHint' => '文件夹和其中的漫画都不显示，只剩未归类的漫画',
+			'bookshelf.noUnfiledComics' => '没有未归类的漫画',
 			'bookshelf.gridColumns' => '网格列数',
 			'bookshelf.gridColumnsAuto' => '自动',
 			'bookshelf.gridColumnsCount' => ({required Object count}) => '${count} 列',
 			'bookshelf.searchList' => '搜索列表',
+			'bookshelf.searchFolder' => '搜索文件夹',
+			'bookshelf.searchFolderNoMatch' => '没有匹配的文件夹',
 			'bookshelf.newFolder' => '新建文件夹',
 			'bookshelf.changeFolderCover' => '更换封面',
 			'bookshelf.folderCoverAuto' => '自动（使用最新加入的漫画）',

@@ -23,6 +23,7 @@ class ShelfLoadTask {
     required this.sort,
     required this.sources,
     this.hideFolders = false,
+    this.unfiledOnly = false,
     this.offset = 0,
     this.limit = 2000,
   });
@@ -35,6 +36,10 @@ class ShelfLoadTask {
 
   /// 平铺模式：不列文件夹，漫画跨文件夹混排（等价于“关闭文件夹功能”）。
   final bool hideFolders;
+
+  /// 只列未归类漫画：文件夹与其内部漫画都不返回（「隐藏文件夹及内容」）。
+  /// 与 [hideFolders] 同时为真时，本开关优先决定查询范围。
+  final bool unfiledOnly;
 
   /// 主列表（链接/历史）的起始行偏移。
   final int offset;
@@ -105,6 +110,9 @@ Future<ShelfLoadResult> loadShelfInIsolate(
   // 文件夹与计数只在第一页计算；搜索或平铺模式下不展示文件夹，
   // 漫画查询也不按目录过滤，直接跨所有文件夹混排。
   final flat = isSearching || task.hideFolders;
+  // 「隐藏文件夹及内容」：文件夹不列，漫画只取根目录直属（未归类）的，
+  // 即 folderSyncId 为空的行 —— 文件夹里的漫画一并被过滤掉。
+  final unfiledOnly = task.unfiledOnly;
   final isFirstPage = task.offset == 0;
   final folders = isFirstPage && !flat
       ? await ComicFolderService.listChildFolders(
@@ -198,7 +206,9 @@ Future<ShelfLoadResult> loadShelfInIsolate(
     final rows = await db.links.listShelfLinks(
       typeData: folderType.name,
       folderSyncId: folderSyncId,
-      allFolders: flat,
+      // null 的 folderSyncId 配 allFolders=false，在 Rust 侧就是
+      // 「folderSyncId IS NULL OR ''」——正好是未归类漫画。
+      allFolders: flat && !unfiledOnly,
       sort: sort,
       offset: cursor,
       limit: task.limit + 1,

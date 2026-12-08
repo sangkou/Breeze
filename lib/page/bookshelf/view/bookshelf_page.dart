@@ -9,6 +9,7 @@ import 'package:zephyr/cubit/local_preference_cubit.dart';
 import 'package:zephyr/cubit/plugin_registry_cubit.dart';
 import 'package:zephyr/i18n/strings.g.dart';
 import 'package:zephyr/page/bookshelf/bookshelf.dart';
+import 'package:zephyr/page/bookshelf/service/bookshelf_folder_content_preference.dart';
 import 'package:zephyr/page/search/widget/search_input_dialog.dart';
 import 'package:zephyr/plugin/plugin_registry_service.dart';
 import 'package:zephyr/ui/ui.dart';
@@ -194,51 +195,66 @@ class _BookshelfPageContentState extends State<_BookshelfPageContent>
   /// 筛选入口。当前 tab 存在非默认筛选条件时在图标上挂个小圆点，
   /// 让用户在收起弹窗后仍知道筛选是生效的。
   Widget _buildFilterButton({required VoidCallback onPressed}) {
-    return BlocBuilder<BookshelfSearchCubit, BookshelfSearchState>(
-      // 只关心当前 tab 的排序与源勾选：输入关键词、切换别 tab 的源都不必重建。
-      buildWhen: (previous, current) {
-        final mode = _currentMode();
-        final before = previous.stateOf(mode);
-        final after = current.stateOf(mode);
-        return before.sort != after.sort ||
-            !listEquals(before.sources, after.sources);
-      },
-      builder: (context, searchState) {
-        return BlocBuilder<GlobalSettingCubit, GlobalSettingState>(
-          // 只有「隐藏文件夹」会影响圆点，其余全局设置变化直接跳过。
-          buildWhen: (previous, current) =>
-              _hideFoldersOf(_currentMode(), previous) !=
-              _hideFoldersOf(_currentMode(), current),
-          builder: (context, settingState) {
-            final c = context.calm;
-            final hasActiveFilter = _hasActiveFilter(searchState, settingState);
-            return Stack(
-              clipBehavior: Clip.none,
-              children: [
-                CalmIconButton(
-                  icon: Icons.tune_rounded,
-                  tooltip: t.bookshelf.filter,
-                  selected: hasActiveFilter,
-                  onPressed: onPressed,
-                ),
-                // 筛选生效时右上角挂个小圆点：收起弹窗后仍能一眼看到状态。
-                if (hasActiveFilter)
-                  Positioned(
-                    right: 2,
-                    top: 2,
-                    child: IgnorePointer(
-                      child: Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: c.accent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: c.surface, width: 1.5),
+    final mode = _currentMode();
+    // 「隐藏文件夹及内容」存本机偏好，不在 GlobalSettingCubit 里，
+    // 单独监听它，让圆点与弹窗里的开关状态同步。
+    return ValueListenableBuilder<bool>(
+      valueListenable: BookshelfFolderContentPreference.notifierOf(mode),
+      builder: (context, rawUnfiledOnly, _) {
+        // 历史没有文件夹体系：忽略该偏好，避免残留过滤把历史挡成空列表。
+        final hideFolderContents = mode != ShelfPageMode.history &&
+            rawUnfiledOnly;
+        return BlocBuilder<BookshelfSearchCubit, BookshelfSearchState>(
+          // 只关心当前 tab 的排序与源勾选：输入关键词、切换别 tab 的源都不必重建。
+          buildWhen: (previous, current) {
+            final tabMode = _currentMode();
+            final before = previous.stateOf(tabMode);
+            final after = current.stateOf(tabMode);
+            return before.sort != after.sort ||
+                !listEquals(before.sources, after.sources);
+          },
+          builder: (context, searchState) {
+            return BlocBuilder<GlobalSettingCubit, GlobalSettingState>(
+              // 只有「隐藏文件夹」会影响圆点，其余全局设置变化直接跳过。
+              buildWhen: (previous, current) =>
+                  _hideFoldersOf(_currentMode(), previous) !=
+                  _hideFoldersOf(_currentMode(), current),
+              builder: (context, settingState) {
+                final c = context.calm;
+                final hasActiveFilter = _hasActiveFilter(
+                  searchState,
+                  settingState,
+                  hideFolderContents: hideFolderContents,
+                );
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    CalmIconButton(
+                      icon: Icons.tune_rounded,
+                      tooltip: t.bookshelf.filter,
+                      selected: hasActiveFilter,
+                      onPressed: onPressed,
+                    ),
+                    // 筛选生效时右上角挂个小圆点：收起弹窗后仍能一眼看到状态。
+                    if (hasActiveFilter)
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: IgnorePointer(
+                          child: Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: c.accent,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: c.surface, width: 1.5),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
+                  ],
+                );
+              },
             );
           },
         );
@@ -269,14 +285,19 @@ class _BookshelfPageContentState extends State<_BookshelfPageContent>
     };
   }
 
-  /// 非默认筛选判定：自定义排序、隐藏文件夹，或只勾选了部分漫画源。
+  /// 非默认筛选判定：自定义排序、隐藏文件夹（含连内容一起隐藏），
+  /// 或只勾选了部分漫画源。
   bool _hasActiveFilter(
     BookshelfSearchState searchState,
-    GlobalSettingState settingState,
-  ) {
+    GlobalSettingState settingState, {
+    bool hideFolderContents = false,
+  }) {
     final mode = _currentMode();
     final current = searchState.stateOf(mode);
     if (_effectiveSort(mode, current.sort) != 'dd') {
+      return true;
+    }
+    if (hideFolderContents) {
       return true;
     }
     if (_hideFoldersOf(mode, settingState)) {
@@ -511,6 +532,9 @@ class _BookshelfPageContentState extends State<_BookshelfPageContent>
       availableSources: availableSources,
       sourceOptions: sourceOptions,
       initialHideFolders: initialHideFolders,
+      initialHideFolderContents: BookshelfFolderContentPreference.of(
+        currentMode,
+      ),
       initialGridColumns: context.readLocalPreference().bookshelf.gridColumns,
     );
 
@@ -520,6 +544,16 @@ class _BookshelfPageContentState extends State<_BookshelfPageContent>
       unawaited(
         context.read<LocalPreferenceCubit>().setBookshelfGridColumns(
           result.gridColumns,
+        ),
+      );
+    }
+
+    // 「隐藏文件夹及内容」是本机偏好，与全局设置分开存，历史没有文件夹体系。
+    if (currentMode != ShelfPageMode.history) {
+      unawaited(
+        BookshelfFolderContentPreference.save(
+          currentMode,
+          result.hideFolderContents,
         ),
       );
     }

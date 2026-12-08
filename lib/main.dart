@@ -43,6 +43,7 @@ import 'package:zephyr/database/database.dart';
 import 'package:zephyr/database/database_errors.dart';
 import 'package:zephyr/object_box/model.dart';
 import 'package:zephyr/page/comic_follow/cubit/comic_follow_cubit.dart';
+import 'package:zephyr/page/bookshelf/service/bookshelf_folder_content_preference.dart';
 import 'package:zephyr/page/comic_follow/cubit/search_subscription_cubit.dart';
 import 'package:zephyr/platform/desktop/desktop_window.dart';
 import 'package:zephyr/platform/desktop/system_tray.dart';
@@ -558,6 +559,8 @@ Future<(GlobalSettingCubit, PluginRegistryCubit)> _initWebServices() async {
   // 统一存一个 JSON 键，首次启动时把历史散落键一次性迁移进来。
   _startupStage = '初始化本机偏好';
   await LocalPreferenceCubit.ensureLoaded();
+  // 「隐藏文件夹及内容」单独一个本机键：不进 SQLite、不参与同步。
+  await BookshelfFolderContentPreference.ensureLoaded();
 
   _startupStage = '打开远端数据库';
   // path / legacyObjectBoxDir 在 Web 实现里被忽略（见 database_opener_web.dart）。
@@ -611,6 +614,8 @@ Future<(GlobalSettingCubit, PluginRegistryCubit)> _initServices() async {
   // 必须在 FontProfileController.init() 之前完成，它要从这里读自定义字体。
   _startupStage = '初始化本机偏好';
   await LocalPreferenceCubit.ensureLoaded();
+  // 「隐藏文件夹及内容」单独一个本机键：不进 SQLite、不参与同步。
+  await BookshelfFolderContentPreference.ensureLoaded();
 
   // 初始化 i18n：先设置默认中文，待 GlobalSettingCubit 加载后再根据用户设置或系统语言切换。
   _startupStage = '初始化国际化';

@@ -835,6 +835,7 @@ class CalmDialogSurface extends StatelessWidget {
     this.tone = CalmTone.info,
     this.actions = const [],
     this.onClose,
+    this.header,
     this.isBottomSheet = false,
   });
 
@@ -846,6 +847,11 @@ class CalmDialogSurface extends StatelessWidget {
   final Widget body;
   final List<Widget> actions;
   final VoidCallback? onClose;
+
+  /// 固定在标题与滚动正文之间的头部区域（例如搜索框）。
+  ///
+  /// 放在 [Flexible] 滚动区之外，列表滚动时不会跟着滚走。
+  final Widget? header;
   final bool isBottomSheet;
 
   @override
@@ -987,6 +993,11 @@ class CalmDialogSurface extends StatelessWidget {
               ],
             ),
           ),
+          if (header != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+              child: header!,
+            ),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(18, 4, 18, 16),
@@ -1032,6 +1043,7 @@ Future<T?> showCalmDialog<T>(
   BuildContext context, {
   required String title,
   required WidgetBuilder bodyBuilder,
+  WidgetBuilder? headerBuilder,
   String? subtitle,
   IconData? icon,
   String? badge,
@@ -1054,6 +1066,7 @@ Future<T?> showCalmDialog<T>(
         tone: tone,
         isBottomSheet: isBottomSheet,
         onClose: barrierDismissible ? () => Navigator.of(ctx).pop() : null,
+        header: headerBuilder?.call(ctx),
         body: bodyBuilder(ctx),
         actions: actionsBuilder?.call(ctx) ?? const [],
       );

@@ -2,8 +2,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:zephyr/i18n/strings.g.dart';
 import 'package:zephyr/main.dart';
 import 'package:zephyr/object_box/model.dart';
+import 'package:zephyr/page/bookshelf/method/comic_shelf_resolver.dart';
 import 'package:zephyr/page/bookshelf/service/comic_folder_service.dart';
 import 'package:zephyr/ui/ui.dart';
+import 'package:zephyr/widgets/comic_simplify_entry/comic_simplify_entry_info.dart';
+import 'package:zephyr/widgets/comic_simplify_entry/cover.dart';
 import 'package:zephyr/widgets/toast.dart';
 
 /// 文件夹目标选择器（书架移动/复制 + 详情页本地收藏共用，CalmUI 版）。
@@ -12,6 +15,9 @@ import 'package:zephyr/widgets/toast.dart';
 /// 返回选中的路径集合；返回 null 表示用户取消了选择。
 /// [allowEmptyConfirm] 为 true 时允许空选确认（详情页用空选表示取消收藏）。
 /// [sortAscending] 与书架文件夹的排序保持一致（true 为创建时间升序）。
+///
+/// 弹窗顶部固定一个文件夹搜索框；每个文件夹行显示封面（显式指定的封面优先，
+/// 否则用文件夹内最新加入的漫画，都没有时回退到默认文件夹图标）。
 Future<Set<String>?> showFolderTargetPicker(
   BuildContext context, {
   required ComicFolderType type,
@@ -40,22 +46,37 @@ Future<Set<String>?> showFolderTargetPicker(
         syncIdMap: syncIdMap,
       ),
   };
+  // 封面要和书架文件夹卡片用同一套规则解析，否则同一个文件夹两处长得不一样。
+  final covers = await _resolveFolderCovers(type, folders, pathMap);
+  if (!context.mounted) return null;
 
   // 选中项放在 ValueNotifier 里：弹窗正文与底部「确定」按钮分处两棵子树，
   // 只有共享同一个可监听草稿，禁用态才能随勾选即时刷新。
   final selected = ValueNotifier<Set<String>>(
     Set<String>.from(initialSelectedPaths),
   );
+  // 搜索词与搜索框分处两棵子树（header / body），同样用共享草稿打通。
+  final keyword = ValueNotifier<String>('');
+  final searchController = TextEditingController();
+
   final result = await showCalmDialog<Set<String>>(
     context,
     title: title ?? t.bookshelf.selectTargetFolder,
     icon: Icons.drive_file_move_outline,
     maxWidth: 460,
+    // 放在 header 而不是 body 里：文件夹多时正文要滚动，搜索框不能跟着滚走。
+    headerBuilder: (_) => CalmTextField(
+      controller: searchController,
+      hintText: t.bookshelf.searchFolder,
+      prefixIcon: Icons.search_rounded,
+      onChanged: (value) => keyword.value = value,
+    ),
     bodyBuilder: (dialogContext) => _FolderTargetPickerBody(
       type: type,
       initialFolders: folders,
       initialSyncIdMap: syncIdMap,
       initialPathMap: pathMap,
+      initialCovers: covers,
       multiSelect: multiSelect,
       rootEnabled: rootEnabled,
       allowCreateFolder: allowCreateFolder,
@@ -63,6 +84,11 @@ Future<Set<String>?> showFolderTargetPicker(
       currentSyncId: currentSyncId,
       sortAscending: sortAscending,
       selected: selected,
+      keyword: keyword,
+      onClearSearch: () {
+        searchController.clear();
+        keyword.value = '';
+      },
     ),
     actionsBuilder: (dialogContext) => [
       CalmButton(
@@ -82,8 +108,55 @@ Future<Set<String>?> showFolderTargetPicker(
       ),
     ],
   );
+  searchController.dispose();
+  keyword.dispose();
   selected.dispose();
   return result;
+}
+
+/// 批量解析文件夹卡片封面：显式封面优先，其次自动封面（最新加入的漫画）。
+///
+/// 与书架 `shelf_load_isolate` 的取键逻辑保持一致，纯读、失败不影响选择器可用。
+Future<Map<String, ComicSimplifyEntryInfo>> _resolveFolderCovers(
+  ComicFolderType type,
+  List<ComicFolder> folders,
+  Map<String, String> pathMap,
+) async {
+  if (folders.isEmpty) return const <String, ComicSimplifyEntryInfo>{};
+  try {
+    final latestKeys = await database.links.latestComicKeyByFolder(type.name);
+    final explicitKeys = <String, String>{};
+    final autoKeys = <String, String>{};
+    for (final folder in folders) {
+      final explicit = folder.coverComicUniqueKey?.trim() ?? '';
+      if (explicit.isNotEmpty) explicitKeys[folder.syncId] = explicit;
+      final auto = (latestKeys[folder.syncId] ?? '').trim();
+      if (auto.isNotEmpty) autoKeys[folder.syncId] = auto;
+    }
+    final keys = <String>{...explicitKeys.values, ...autoKeys.values};
+    if (keys.isEmpty) return const <String, ComicSimplifyEntryInfo>{};
+
+    final resolved = await resolveShelfComicsByKeys(
+      type,
+      keys.toList(),
+      database,
+    );
+    final covers = <String, ComicSimplifyEntryInfo>{};
+    for (final folder in folders) {
+      final explicitKey = explicitKeys[folder.syncId];
+      final autoKey = autoKeys[folder.syncId];
+      final entry =
+          (explicitKey == null ? null : resolved[explicitKey]) ??
+          (autoKey == null ? null : resolved[autoKey]);
+      final path = pathMap[folder.syncId];
+      if (entry == null || path == null) continue;
+      covers[path] = entry.info;
+    }
+    return covers;
+  } catch (e, s) {
+    logger.e(e, stackTrace: s);
+    return const <String, ComicSimplifyEntryInfo>{};
+  }
 }
 
 /// 选择器正文：文件夹森林 + 新建文件夹入口，勾选直接写回共享草稿。
@@ -93,6 +166,7 @@ class _FolderTargetPickerBody extends StatefulWidget {
     required this.initialFolders,
     required this.initialSyncIdMap,
     required this.initialPathMap,
+    required this.initialCovers,
     required this.multiSelect,
     required this.rootEnabled,
     required this.allowCreateFolder,
@@ -100,12 +174,15 @@ class _FolderTargetPickerBody extends StatefulWidget {
     required this.currentSyncId,
     required this.sortAscending,
     required this.selected,
+    required this.keyword,
+    required this.onClearSearch,
   });
 
   final ComicFolderType type;
   final List<ComicFolder> initialFolders;
   final Map<String, ComicFolder> initialSyncIdMap;
   final Map<String, String> initialPathMap;
+  final Map<String, ComicSimplifyEntryInfo> initialCovers;
   final bool multiSelect;
   final bool rootEnabled;
   final bool allowCreateFolder;
@@ -113,6 +190,8 @@ class _FolderTargetPickerBody extends StatefulWidget {
   final String? currentSyncId;
   final bool sortAscending;
   final ValueNotifier<Set<String>> selected;
+  final ValueNotifier<String> keyword;
+  final VoidCallback onClearSearch;
 
   @override
   State<_FolderTargetPickerBody> createState() =>
@@ -123,6 +202,7 @@ class _FolderTargetPickerBodyState extends State<_FolderTargetPickerBody> {
   late List<ComicFolder> _folders = widget.initialFolders;
   late Map<String, ComicFolder> _syncIdMap = widget.initialSyncIdMap;
   late Map<String, String> _pathMap = widget.initialPathMap;
+  late Map<String, ComicSimplifyEntryInfo> _covers = widget.initialCovers;
 
   /// 展开状态按路径存：新建文件夹后路径集合会重建，用路径做 key 才不会丢。
   late final Set<String> _expandedPaths = _initialExpandedPaths();
@@ -163,6 +243,7 @@ class _FolderTargetPickerBodyState extends State<_FolderTargetPickerBody> {
           syncIdMap: _syncIdMap,
         ),
     };
+    _covers = await _resolveFolderCovers(widget.type, _folders, _pathMap);
   }
 
   void _togglePath(String path) {
@@ -200,6 +281,8 @@ class _FolderTargetPickerBodyState extends State<_FolderTargetPickerBody> {
       widget.selected.value = widget.multiSelect
           ? (Set<String>.from(widget.selected.value)..add(newPath))
           : <String>{newPath};
+      // 新建的文件夹未必命当前搜索词，收起搜索框才不会「建完就消失」。
+      if (widget.keyword.value.trim().isNotEmpty) widget.onClearSearch();
     } catch (e) {
       logger.e(e);
       showErrorToast(e.toString());
@@ -208,63 +291,136 @@ class _FolderTargetPickerBodyState extends State<_FolderTargetPickerBody> {
 
   @override
   Widget build(BuildContext context) {
-    final forest = buildFolderForest(_folders);
-    return ValueListenableBuilder<Set<String>>(
-      valueListenable: widget.selected,
-      builder: (context, selectedPaths, _) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (widget.allowCreateFolder)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: CalmButton(
-                    label: t.bookshelf.createFolder,
-                    icon: Icons.create_new_folder_outlined,
-                    variant: CalmButtonVariant.tonal,
-                    size: CalmButtonSize.xs,
-                    onPressed: _createFolderAtRoot,
-                  ),
-                ),
-              ),
-            _RootTargetTile(
-              selected: selectedPaths.contains(kComicFolderRootPath),
-              enabled: widget.rootEnabled,
-              multiSelect: widget.multiSelect,
-              onTap: () => _togglePath(kComicFolderRootPath),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: CalmDivider(),
-            ),
-            for (final node in forest)
-              buildFolderTreeTile(
-                context: context,
-                node: node,
-                pathMap: _pathMap,
-                expandedPaths: _expandedPaths,
-                forbiddenSyncIds: widget.disabledSyncIds,
-                selectedPaths: selectedPaths,
-                singleSelect: !widget.multiSelect,
-                currentSyncId: widget.currentSyncId,
-                onToggleExpand: (path) => setState(() {
-                  if (_expandedPaths.contains(path)) {
-                    _expandedPaths.remove(path);
-                  } else {
-                    _expandedPaths.add(path);
-                  }
-                }),
-                onSelect: _togglePath,
-                onCreateSubfolder: widget.allowCreateFolder
-                    ? _createSubfolder
-                    : null,
-              ),
-          ],
+    return ValueListenableBuilder<String>(
+      valueListenable: widget.keyword,
+      builder: (context, keyword, _) {
+        final query = keyword.trim().toLowerCase();
+        return ValueListenableBuilder<Set<String>>(
+          valueListenable: widget.selected,
+          builder: (context, selectedPaths, _) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: query.isEmpty
+                  ? _buildTree(context, selectedPaths)
+                  : _buildSearchResults(context, selectedPaths, query),
+            );
+          },
         );
       },
     );
+  }
+
+  /// 常规浏览态：新建入口 + 根目录 + 文件夹森林。
+  List<Widget> _buildTree(BuildContext context, Set<String> selectedPaths) {
+    final forest = buildFolderForest(_folders);
+    return [
+      if (widget.allowCreateFolder)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: CalmButton(
+              label: t.bookshelf.createFolder,
+              icon: Icons.create_new_folder_outlined,
+              variant: CalmButtonVariant.tonal,
+              size: CalmButtonSize.xs,
+              onPressed: _createFolderAtRoot,
+            ),
+          ),
+        ),
+      _RootTargetTile(
+        selected: selectedPaths.contains(kComicFolderRootPath),
+        enabled: widget.rootEnabled,
+        multiSelect: widget.multiSelect,
+        onTap: () => _togglePath(kComicFolderRootPath),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: CalmDivider(),
+      ),
+      for (final node in forest)
+        buildFolderTreeTile(
+          context: context,
+          node: node,
+          pathMap: _pathMap,
+          expandedPaths: _expandedPaths,
+          forbiddenSyncIds: widget.disabledSyncIds,
+          selectedPaths: selectedPaths,
+          singleSelect: !widget.multiSelect,
+          currentSyncId: widget.currentSyncId,
+          covers: _covers,
+          onToggleExpand: (path) => setState(() {
+            if (_expandedPaths.contains(path)) {
+              _expandedPaths.remove(path);
+            } else {
+              _expandedPaths.add(path);
+            }
+          }),
+          onSelect: _togglePath,
+          onCreateSubfolder: widget.allowCreateFolder ? _createSubfolder : null,
+        ),
+    ];
+  }
+
+  /// 搜索态：把所有层级拍平成结果列表，行下带完整路径，深浅一目了然。
+  List<Widget> _buildSearchResults(
+    BuildContext context,
+    Set<String> selectedPaths,
+    String query,
+  ) {
+    final c = context.calm;
+    final m = context.calmMetrics;
+    final matches = _matchFolders(query);
+    if (matches.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 18),
+          child: Text(
+            t.bookshelf.searchFolderNoMatch,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: m.bodyCompact, color: c.text3),
+          ),
+        ),
+      ];
+    }
+    return [
+      for (final match in matches)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: _SearchResultTile(
+            folder: match.folder,
+            path: match.path,
+            cover: _covers[match.path],
+            selected: selectedPaths.contains(match.path),
+            forbidden: _isForbidden(match.folder),
+            singleSelect: !widget.multiSelect,
+            onTap: () => _togglePath(match.path),
+          ),
+        ),
+    ];
+  }
+
+  /// 名称命中优先，其次路径命中；同级保持数据库原有顺序。
+  List<_FolderMatch> _matchFolders(String query) {
+    final nameHits = <_FolderMatch>[];
+    final pathHits = <_FolderMatch>[];
+    for (final folder in _folders) {
+      final path = _pathMap[folder.syncId];
+      if (path == null || path.isEmpty) continue;
+      final match = _FolderMatch(folder: folder, path: path);
+      if (folder.name.toLowerCase().contains(query)) {
+        nameHits.add(match);
+      } else if (path.toLowerCase().contains(query)) {
+        pathHits.add(match);
+      }
+    }
+    return [...nameHits, ...pathHits];
+  }
+
+  bool _isForbidden(ComicFolder folder) {
+    if (widget.disabledSyncIds.contains(folder.syncId)) return true;
+    final currentSyncId = widget.currentSyncId;
+    return currentSyncId != null && folder.syncId == currentSyncId;
   }
 
   /// 子文件夹按钮：父级未展开时先展开，再弹出命名框。
@@ -273,6 +429,108 @@ class _FolderTargetPickerBodyState extends State<_FolderTargetPickerBody> {
       setState(() => _expandedPaths.add(parentPath));
     }
     _createFolder(parentPath);
+  }
+}
+
+/// 搜索命中项：文件夹 + 完整路径。
+class _FolderMatch {
+  const _FolderMatch({required this.folder, required this.path});
+
+  final ComicFolder folder;
+  final String path;
+}
+
+/// 搜索结果行：封面 + 名称 + 完整路径 + 勾选，与树行保持一致的视觉重量。
+class _SearchResultTile extends StatelessWidget {
+  const _SearchResultTile({
+    required this.folder,
+    required this.path,
+    required this.cover,
+    required this.selected,
+    required this.forbidden,
+    required this.singleSelect,
+    required this.onTap,
+  });
+
+  final ComicFolder folder;
+  final String path;
+  final ComicSimplifyEntryInfo? cover;
+  final bool selected;
+  final bool forbidden;
+  final bool singleSelect;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.calm;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      decoration: BoxDecoration(
+        color: selected ? c.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: CalmListTile(
+        title: folder.name,
+        subtitle: path,
+        borderRadius: 12,
+        leading: _FolderCoverThumb(info: cover),
+        onTap: forbidden ? null : onTap,
+        trailing: Opacity(
+          opacity: forbidden ? 0.45 : 1,
+          child: singleSelect
+              ? _CalmRadioDot(selected: selected, enabled: !forbidden)
+              : CalmCheckbox(
+                  value: selected,
+                  onChanged: forbidden ? null : (_) => onTap(),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 文件夹行左侧小封面：有封面就显示封面，没有就用默认文件夹图标兜底。
+class _FolderCoverThumb extends StatelessWidget {
+  const _FolderCoverThumb({
+    required this.info,
+    this.width = 26,
+    this.height = 34,
+  });
+
+  final ComicSimplifyEntryInfo? info;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.calm;
+    final image = info;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: image == null
+            ? ColoredBox(
+                color: c.surface2,
+                child: Icon(
+                  Icons.folder_rounded,
+                  size: width * 0.7,
+                  color: c.text3,
+                ),
+              )
+            : CoverWidget(
+                fileServer: image.fileServer,
+                path: image.path,
+                id: image.id,
+                pictureType: image.pictureType,
+                from: image.from,
+                roundedCorner: false,
+                width: width,
+                height: height,
+              ),
+      ),
+    );
   }
 }
 
@@ -333,10 +591,22 @@ class _RootTargetTile extends StatelessWidget {
       ),
       child: CalmListTile(
         title: t.common.root,
-        leading: Icon(
-          Icons.home_outlined,
-          size: context.calmMetrics.iconButtonIconSize,
-          color: c.text2,
+        leading: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 与文件夹行的「箭头 + 封面」同宽同高，根目录行才不会短一截。
+            SizedBox(width: context.calmMetrics.isMobile ? 30 : 24),
+            Container(
+              width: 26,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: c.surface2,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Icon(Icons.home_rounded, size: 16, color: c.text2),
+            ),
+          ],
         ),
         onTap: enabled ? onTap : null,
         trailing: multiSelect
@@ -445,6 +715,7 @@ Widget buildFolderTreeTile({
   required Set<String> selectedPaths,
   bool singleSelect = false,
   String? currentSyncId,
+  Map<String, ComicSimplifyEntryInfo> covers = const {},
   required ValueChanged<String> onToggleExpand,
   required ValueChanged<String> onSelect,
 
@@ -473,8 +744,12 @@ Widget buildFolderTreeTile({
         child: CalmListTile(
           title: node.folder.name,
           borderRadius: 12,
-          leading: hasChildren
-              ? CalmIconButton(
+          // 展开箭头与封面并排：没有子文件夹时也留出同宽占位，行与行才对得齐。
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasChildren)
+                CalmIconButton(
                   icon: isExpanded
                       ? Icons.expand_more_rounded
                       : Icons.chevron_right_rounded,
@@ -482,14 +757,11 @@ Widget buildFolderTreeTile({
                   iconSize: m.isMobile ? 18 : 16,
                   onPressed: () => onToggleExpand(path),
                 )
-              : SizedBox(
-                  width: m.isMobile ? 30 : 24,
-                  child: Icon(
-                    Icons.folder_outlined,
-                    size: m.isMobile ? 18 : 15,
-                    color: c.text3,
-                  ),
-                ),
+              else
+                SizedBox(width: m.isMobile ? 30 : 24),
+              _FolderCoverThumb(info: covers[path]),
+            ],
+          ),
           onTap: isForbidden ? null : () => onSelect(path),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -533,6 +805,7 @@ Widget buildFolderTreeTile({
                     selectedPaths: selectedPaths,
                     singleSelect: singleSelect,
                     currentSyncId: currentSyncId,
+                    covers: covers,
                     onToggleExpand: onToggleExpand,
                     onSelect: onSelect,
                     onCreateSubfolder: onCreateSubfolder,

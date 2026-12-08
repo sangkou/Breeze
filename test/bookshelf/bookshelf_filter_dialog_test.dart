@@ -213,9 +213,11 @@ void main() {
     expect(find.byType(CalmRadioTile<String>), findsNWidgets(4));
     expect(find.text(t.bookshelf.viewSortDesc), findsOneWidget);
     expect(find.text(t.bookshelf.viewSortAsc), findsOneWidget);
-    expect(find.byType(CalmSwitch), findsOneWidget);
+    // 「不显示文件夹」与「隐藏文件夹及内容」两个开关。
+    expect(find.byType(CalmSwitch), findsNWidgets(2));
     expect(find.text(t.bookshelf.display), findsOneWidget);
     expect(find.text(t.bookshelf.hideFolders), findsOneWidget);
+    expect(find.text(t.bookshelf.hideFolderContents), findsOneWidget);
 
     await openSheet(
       tester,
@@ -225,7 +227,7 @@ void main() {
     );
     expect(find.byType(CalmRadioTile<String>), findsNWidgets(4));
     expect(find.text(t.bookshelf.viewSortDesc), findsOneWidget);
-    expect(find.byType(CalmSwitch), findsOneWidget);
+    expect(find.byType(CalmSwitch), findsNWidgets(2));
 
     await openSheet(
       tester,
@@ -241,6 +243,7 @@ void main() {
     expect(find.byType(CalmSwitch), findsNothing);
     expect(find.text(t.bookshelf.display), findsNothing);
     expect(find.text(t.bookshelf.hideFolders), findsNothing);
+    expect(find.text(t.bookshelf.hideFolderContents), findsNothing);
   });
 
   testWidgets('点选排序 / 开关 / 反选漫画源后应用，返回准确草稿', (tester) async {
@@ -256,7 +259,8 @@ void main() {
 
     await tester.tap(find.text(t.bookshelf.sortAsc));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(CalmSwitch));
+    // 第一个开关是「不显示文件夹」。
+    await tester.tap(find.byType(CalmSwitch).first);
     await tester.pumpAndSettle();
     await tapOption(tester, find.widgetWithText(CalmFilterChip, '源c'));
 
@@ -545,8 +549,9 @@ void main() {
     );
     expect(find.text('3/3'), findsOneWidget);
     expect(find.text(t.bookshelf.deselectAll), findsOneWidget);
-    // 隐藏文件夹开关也一并回到关闭状态。
-    expect(tester.widget<CalmSwitch>(find.byType(CalmSwitch)).value, isFalse);
+    // 隐藏文件夹开关也一并回到关闭状态（两个开关都关）。
+    final switches = tester.widgetList<CalmSwitch>(find.byType(CalmSwitch));
+    expect(switches.every((sw) => sw.value == false), isTrue);
 
     await tester.tap(find.widgetWithText(CalmButton, t.common.apply));
     await tester.pumpAndSettle();
