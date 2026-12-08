@@ -194,7 +194,15 @@ jobs:
 
       - name: 导出临时签名密钥（便于后续复用同一签名）
         if: steps.signing.outputs.ephemeral == 'true'
-        run: base64 -w0 android/custom-release.keystore > custom-signing-key.b64
+        run: |
+          mkdir -p signing-key
+          base64 -w0 android/custom-release.keystore > signing-key/custom-signing-key.b64
+          {
+            echo "storePassword=$(grep '^storePassword=' android/key.properties | cut -d= -f2-)"
+            echo "keyPassword=$(grep '^keyPassword=' android/key.properties | cut -d= -f2-)"
+            echo "keyAlias=$(grep '^keyAlias=' android/key.properties | cut -d= -f2-)"
+          } > signing-key/custom-signing-key.txt
+          echo "已导出签名密钥与口令，下载后按 README 说明配置 Secret 即可复用同一签名"
 
       - name: 运行 Android 构建脚本
         env:
@@ -222,7 +230,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: custom-signing-key
-          path: custom-signing-key.b64
+          path: signing-key/*
 
       - name: 上传 APK 产物
         uses: actions/upload-artifact@v6
